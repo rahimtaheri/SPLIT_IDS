@@ -1,0 +1,375 @@
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+import os.path
+import pandas as pd
+import torch.nn.functional as F
+import torch.nn.init as init
+from sklearn.model_selection import train_test_split
+from glob import glob
+from pandas import DataFrame
+import random
+import numpy as np
+import os
+from sklearn.neighbors import KDTree
+import copy
+
+
+
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+def prRed(skk): print("\033[91m {}\033[00m" .format(skk))
+def prGreen(skk): print("\033[92m {}\033[00m" .format(skk))
+
+num_users = 20
+frac = 1   
+
+class BinaryClassification_client_side(nn.Module):
+    def __init__(self):
+        super(BinaryClassification_client_side, self).__init__()
+        self.layer1 = nn.Linear(79, 128)  
+        self.act1 = nn.ReLU()
+        self.layer2 = nn.Linear(128, 64)
+        self.act2 = nn.ReLU()
+        self.layer3 = nn.Linear(64, 32)
+        self.act3 = nn.ReLU()
+        self.output = nn.Linear(32, 16)
+        self.initialize_weights()
+
+    def initialize_weights(self):
+        for layer in [self.layer1, self.layer2, self.layer3, self.output]:
+            if isinstance(layer, nn.Linear):
+                init.xavier_uniform_(layer.weight)
+                if layer.bias is not None:
+                    init.constant_(layer.bias, 0)
+
+    def forward(self, x):
+        x = x.view(x.size(0), -1)
+        x = self.act1(self.layer1(x.to(dtype=torch.float32)))
+        x = self.act2(self.layer2(x))
+        x = self.act3(self.layer3(x))
+        return x
+
+net_glob_client = BinaryClassification_client_side()
+
+class BinaryClassification_server_side(nn.Module):
+    def __init__(self):
+        super(BinaryClassification_server_side, self).__init__()
+        self.layer4 = nn.Linear(32, 16)  
+        self.act4 = nn.ReLU()
+        self.layer5 = nn.Linear(16, 8)
+        self.act5 = nn.ReLU()
+        self.layer6 = nn.Linear(8, 4)
+        self.act6 = nn.ReLU()
+        self.output = nn.Linear(4, 1)
+        self.sigmoid = nn.Sigmoid()
+        self.initialize_weights()
+
+    def initialize_weights(self):
+        for layer in [self.layer4, self.layer5, self.layer6, self.output]:
+            if isinstance(layer, nn.Linear):
+                init.xavier_uniform_(layer.weight)
+                if layer.bias is not None:
+                    init.constant_(layer.bias, 0)
+
+    def forward(self, x):
+        x = x.view(x.size(0), -1)
+        x = self.act4(self.layer4(x.to(dtype=torch.float32)))
+        x = self.act5(self.layer5(x))
+        x = self.act6(self.layer6(x))
+        x = self.sigmoid(self.output(x))
+
+        return x
+
+net_glob_server = BinaryClassification_server_side()
+
+def calculate_accuracy(fx, y):
+    preds = torch.round(torch.sigmoid(fx))
+    correct = preds.eq(y.view_as(preds)).sum()
+    acc = 100.0 * correct.float() / preds.shape[0]
+    return acc.item()
+
+def calculate_confusion_matrix(fx, y):
+    preds = torch.round(torch.sigmoid(fx))
+    true_positives = torch.logical_and(preds == 1, y == 1).sum().item()
+    false_negatives = torch.logical_and(preds == 0, y == 1).sum().item()
+    true_negatives = torch.logical_and(preds == 0, y == 0).sum().item()
+    false_positives = torch.logical_and(preds == 1, y == 0).sum().item()
+
+    return true_positives, false_negatives, true_negatives, false_positives
+
+
+def train_server(fx_client, y, l_epoch_count, l_epoch, idx, len_batch):
+    global net_glob_server, criterion, device, batch_acc_train, batch_loss_train, l_epoch_check, fed_check, batch_FN_train, batch_TN_train, batch_FP_train, batch_TP_train
+    global loss_train_collect, acc_train_collect, FP_train_collect, TP_train_collect, FN_train_collect, FP_train_collect, count1, acc_avg_all_user_train, loss_avg_all_user_train, idx_collect, FP_avg_all_user_train, TP_avg_all_user_train, FN_avg_all_user_train, TN_avg_all_user_train
+    global loss_train_collect_user, acc_train_collect_user, FP_train_collect_user, TP_train_collect_user, FN_train_collect_user, TN_train_collect_user
+
+    net_glob_server.train()
+    optimizer_server = torch.optim.Adam(net_glob_server.parameters(), lr = lr)
+    optimizer_server.zero_grad()
+    fx_client = fx_client.to(device)
+    y = y.to(device)
+    y = y.to(torch.float32)
+    fx_server = net_glob_server(fx_client)
+    fx_server = fx_server.squeeze(dim=1)
+    loss = criterion(fx_server, y)
+    acc = calculate_accuracy(fx_server, y)
+    true_positives, false_negatives, true_negatives, false_positives = calculate_confusion_matrix(fx_server, y)
+    loss.backward()
+    dfx_client = fx_client.grad.clone().detach()
+    optimizer_server.step()
+    count1 += 1
+    if count1 == len_batch:
+        acc_avg_train = sum(batch_acc_train)/len(batch_acc_train)           
+        loss_avg_train = sum(batch_loss_train)/len(batch_loss_train)
+        FP_train = sum(batch_FP_train)
+        TP_train = sum(batch_TP_train)
+        FN_train = sum(batch_FN_train)
+        TN_train = sum(batch_TN_train)
+
+        prRed('Client{} Train => Local Epoch: {} \tAcc: {:.3f} \tLoss: {:.4f} \tFP: {:.5f} \tTP: {:.6f} \tFN: {:.7f} \tTN: {:.8f}'.format(idx, l_epoch_count, acc_avg_train, loss_avg_train, FP_train, TP_train, FN_train, TN_train))
+
+
+        if l_epoch_count == l_epoch-1:
+
+            l_epoch_check = True                
+            acc_avg_train_all = acc_avg_train
+            loss_avg_train_all = loss_avg_train
+            FP_train_all = FP_train
+            TP_train_all = TP_train
+            FN_train_all = FN_train
+            TN_train_all = TN_train
+            if idx not in idx_collect:
+                idx_collect.append(idx)
+
+        if len(idx_collect) == num_users:
+            fed_check = True                                                 
+            idx_collect = []
+
+            acc_avg_all_user_train = sum(acc_train_collect_user)/len(acc_train_collect_user)
+            loss_avg_all_user_train = sum(loss_train_collect_user)/len(loss_train_collect_user)
+            FP_avg_all_user_train = sum(FP_train_collect_user)/len(FP_train_collect_user)
+            TP_avg_all_user_train = sum(TP_train_collect_user)/len(TP_train_collect_user)
+            FN_avg_all_user_train = sum(FN_train_collect_user)/len(FN_train_collect_user)
+            TN_avg_all_user_train = sum(TN_train_collect_user)/len(TN_train_collect_user)
+
+    return dfx_client
+
+def evaluate_server(fx_client, y, idx, len_batch, ell):
+    global net_glob_server, criterion, batch_acc_test, batch_loss_test
+    global loss_test_collect, acc_test_collect, count2, num_users, acc_avg_train_all, loss_avg_train_all, l_epoch_check, fed_check
+    global loss_test_collect_user, acc_test_collect_user, acc_avg_all_user_train, loss_avg_all_user_train
+
+    net_glob_server.eval()
+
+    with torch.no_grad():
+        fx_client = fx_client.to(device)
+        y = y.to(torch.float32)
+        y = y.to(device)
+        fx_server = net_glob_server(fx_client)
+        fx_server = fx_server.squeeze(dim=1)
+        loss = criterion(fx_server, y)
+        acc = calculate_accuracy(fx_server, y)
+        batch_loss_test.append(loss.item())
+        batch_acc_test.append(acc)
+        count2 += 1
+        if count2 == len_batch:
+            acc_avg_test = sum(batch_acc_test)/len(batch_acc_test)
+            loss_avg_test = sum(batch_loss_test)/len(batch_loss_test)
+
+            batch_acc_test = []
+            batch_loss_test = []
+            count2 = 0
+
+            if l_epoch_check:
+                l_epoch_check = False
+                acc_avg_test_all = acc_avg_test
+                loss_avg_test_all = loss_avg_test
+
+                loss_test_collect_user.append(loss_avg_test_all)
+                acc_test_collect_user.append(acc_avg_test_all)
+
+            if fed_check:
+                fed_check = False
+
+                acc_avg_all_user = sum(acc_test_collect_user)/len(acc_test_collect_user)
+                loss_avg_all_user = sum(loss_test_collect_user)/len(loss_test_collect_user)
+
+                loss_test_collect.append(loss_avg_all_user)
+                acc_test_collect.append(acc_avg_all_user)
+                acc_test_collect_user = []
+                loss_test_collect_user= []
+
+                print("====================== SERVER V1==========================")
+                print(' Train: Round {:3d}, Avg Accuracy {:.3f} | Avg Loss {:.3f} | Avg FP {:.3f} | Avg TP {:.3f} | Avg FN {:.3f} | Avg TN {:.3f}'.format(ell, acc_avg_all_user_train, loss_avg_all_user_train, round(FP_avg_all_user_train), round(TP_avg_all_user_train), round(FN_avg_all_user_train), round(TN_avg_all_user_train)))
+                print(' Test: Round {:3d}, Avg Accuracy {:.3f} | Avg Loss {:.3f}'.format(ell, acc_avg_all_user, loss_avg_all_user))
+                print("==========================================================")
+
+    return
+
+class DatasetSplit(Dataset):
+    def __init__(self, dataset, idxs):
+        self.dataset = dataset
+        self.idxs = list(idxs)
+
+    def __len__(self):
+        return len(self.idxs)
+
+    def __getitem__(self, item):
+        try:
+            sample = self.dataset.loc[self.idxs[item]]
+        except KeyError:
+            raise KeyError(f"Index {self.idxs[item]} not found in the dataset.")
+
+        features = sample.T.iloc[:-1].values
+        features = features[1:]
+        label = sample.T.iloc[-1]
+
+        return features, label
+
+class Client(object):
+    def __init__(self, net_client_model, idx, lr, device, dataset_train = None, dataset_test = None, idxs = None, idxs_test = None):
+        self.idx = idx
+        self.device = device
+        self.lr = lr
+        self.local_ep = 50
+        self.ldr_train = DataLoader(DatasetSplit(dataset_train, idxs), batch_size = 256*4, shuffle = True)
+        self.ldr_test = DataLoader(DatasetSplit(dataset_test, idxs_test), batch_size = 256*4, shuffle = True)
+
+    def train(self, net):
+        net.train()
+        optimizer_client = torch.optim.Adam(net.parameters(), lr = self.lr)
+
+        for iter in range(self.local_ep):
+            len_batch = len(self.ldr_train)
+            for batch_idx, (features, labels) in enumerate(self.ldr_train):
+                features, labels = features.to(self.device), labels.to(self.device)
+                optimizer_client.zero_grad()
+                fx = net(features)
+                client_fx = fx.clone().detach().requires_grad_(True)
+                dfx = train_server(client_fx, labels, iter, self.local_ep, self.idx, len_batch)
+                fx.backward(dfx)
+                optimizer_client.step()
+
+        return net.state_dict()
+
+    def evaluate(self, net, ell):
+        net.eval()
+
+        with torch.no_grad():
+            len_batch = len(self.ldr_test)
+            for batch_idx, (features, labels) in enumerate(self.ldr_test):
+                features, labels = features.to(self.device), labels.to(self.device)
+                fx = net(features)
+                evaluate_server(fx, labels, self.idx, len_batch, ell)
+
+        return
+
+
+def dataset_iid(dataset, num_users):
+
+    num_items = int(len(dataset)/num_users)
+    dict_users, all_idxs = {}, [i for i in range(len(dataset))]
+    for i in range(num_users):
+        dict_users[i] = set(np.random.choice(all_idxs, num_items, replace = False))
+        all_idxs = list(set(all_idxs) - dict_users[i])
+    return dict_users
+
+
+df = pd.read_csv('data.csv')
+df = df.replace([np.inf, -np.inf], np.nan)
+df = df.dropna()
+df.columns = df.columns.str.strip()
+train, test = train_test_split(df, test_size = 0.2)
+train = train.reset_index()
+test = test.reset_index()
+train = train.reset_index(drop=True)
+test = test.reset_index(drop=True)
+dataset_train = train
+dataset_test = test
+dict_users = dataset_iid(dataset_train, num_users)
+dict_users_test = dataset_iid(dataset_test, num_users)
+
+def SLF_Attack(dict_users, dataset_train, alpha, num_users):
+    half_clients = int(num_users/2)
+    i = 0
+
+    for i in range(half_clients -1):
+        client_idxs = list(dict_users[i])  
+
+        if any(idx not in dataset_train.index for idx in client_idxs):
+            print(f"Invalid indices in client_idxs: {client_idxs}")
+            continue
+
+        client_dataset = dataset_train.loc[client_idxs]
+        X = client_dataset.iloc[:, :-1]
+        Y = client_dataset.iloc[:, -1]
+        N = len(Y)
+        N_f = int(alpha * N)
+        Con_f = -(Y.values * np.log(Y.values))
+        indices = np.argsort(Con_f)[::-1]
+        flip_indices = indices[:N_f]
+        Y_manipulated = Y.copy()
+        Y_manipulated.iloc[flip_indices] = 1 - Y_manipulated.iloc[flip_indices]
+        D_manipulated = pd.concat([X, Y_manipulated], axis=1)
+        dataset_train.loc[client_idxs] = D_manipulated
+        
+    return dataset_train
+
+
+def LOF_Defense(dictusers, dataset_train, delta, k, num_users):
+    half_clients = int(num_users/2)
+    dicuser = dictusers
+    DT = copy.deepcopy(dataset_train)
+
+    for i in range(half_clients - 1):
+        client_idxs = list(dicuser[i])
+        client_dataset = DT.loc[client_idxs]
+
+        X = client_dataset.iloc[:, :-1]
+        Y = client_dataset.iloc[:, -1]
+
+        outlier_indices = []
+        tree = KDTree(X)
+        _, knn_indices = tree.query(X, k=k+1)
+        knn_indices = knn_indices[:, 1:] 
+        num_samples = X.shape[0]
+        RD = np.zeros(num_samples)
+
+        for ii in range(num_samples):
+            knn_distances = np.linalg.norm(X.iloc[ii] - X.iloc[knn_indices[ii]], axis=1)
+            RD[ii] = np.max(np.append(knn_distances, np.linalg.norm(X.iloc[ii] - X.iloc[knn_indices[ii, -1]])))
+
+        LRD = 1 / np.mean(RD[knn_indices], axis=1)
+        LOF = np.mean(LRD) / LRD
+        outlier_indices = np.where(LOF > (1 + delta))[0]
+        client_idxs_del = [client_idxs[i] for i in outlier_indices]
+        DT.loc[client_idxs_del, DT.columns[-1]] = 1 - DT.loc[client_idxs_del, DT.columns[-1]]
+
+    return DT
+
+
+dataset_train = SLF_Attack(dict_users, dataset_train, alpha, num_users)
+
+dict_users_copy = copy.deepcopy(dict_users)
+
+dataset_train = LOF_Defense(dict_users_copy, dataset_train, delta, k, num_users)
+
+
+for iter in range(epochs):
+    m = max(int(frac * num_users), 1)
+    idxs_users = np.random.choice(range(num_users), m, replace = False)
+
+    for idx in idxs_users:
+        
+        local = Client(net_glob_client, idx, lr, device, dataset_train = dataset_train, dataset_test = dataset_test, idxs = dict_users[idx], idxs_test = dict_users_test[idx])
+        w_client = local.train(net = copy.deepcopy(net_glob_client).to(device))
+        local.evaluate(net = copy.deepcopy(net_glob_client).to(device), ell= iter)
+        net_glob_client.load_state_dict(w_client)
+
+print("Training and Evaluation completed!")
+
+
+#=============================================================================
+#                         Program Completed
+#=============================================================================
+

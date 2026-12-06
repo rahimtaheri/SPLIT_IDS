@@ -1,0 +1,72 @@
+dataset: synthetic_demo
+data:
+  csv: demo_data/toy.csv
+  label_column: Label
+  benign_values:
+  - '0'
+  malicious_values:
+  - '1'
+  feature_columns: []
+  drop_columns: []
+  category_column: ''
+  max_rows: 0
+  expected_counts: {}
+partition:
+  clients: 4
+  mode: random
+  manifest: ''
+  fractions:
+  - 0.7
+  - 0.15
+  - 0.15
+  stratify_local_split: true
+  allocation_attempts: 100
+  predominantly_benign_min: 0.9
+preprocessing:
+  scaler_scope: local
+  smote: true
+  smote_ratio: auto
+  smote_k_neighbors: 5
+  single_class_smote: error
+training:
+  epochs: 3
+  batch_size: 128
+  learning_rate: 0.001
+  patience: 5
+  threshold: 0.5
+  client_order: fixed
+  identical_initial_clients: true
+  weight_decay: 0.0
+attack:
+  mode: clp
+  compromised_clients: 1
+  gamma: 0.2
+  start_epoch: 0
+  selection: random
+  interval: 5
+  gamma_min: 0.1
+  gamma_max: 0.3
+  eta: 0.05
+  epsilon: 0.05
+  noise: uniform_linf
+  clip_features: true
+defence:
+  enabled: true
+  k: 50
+  delta: 0.5
+  scope: all_clients
+  timing: after_attack
+runtime:
+  transport: local
+  threads: 1
+  one_core_affinity: false
+  rss_limit_gb: 4
+seeds:
+- 11
+- 22
+- 33
+- 44
+- 55
+provenance:
+  status: synthetic_demo
+  choices_reviewed: true

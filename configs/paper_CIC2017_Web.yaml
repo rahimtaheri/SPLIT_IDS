@@ -1,0 +1,67 @@
+dataset: CIC2017_Web
+data:
+  csv: null
+  label_column: null
+  benign_values: null
+  malicious_values: null
+  feature_columns: null
+  drop_columns: null
+  category_column: ''
+  max_rows: 0
+  expected_counts:
+    benign: 168186
+    malicious: 2180
+partition:
+  clients: 20
+  mode: random
+  manifest: ''
+  fractions:
+  - 0.7
+  - 0.15
+  - 0.15
+  stratify_local_split: null
+  allocation_attempts: 100
+  predominantly_benign_min: 0.9
+preprocessing:
+  scaler_scope: null
+  smote: true
+  smote_ratio: null
+  smote_k_neighbors: null
+  single_class_smote: error
+training:
+  epochs: 50
+  batch_size: 128
+  learning_rate: 0.001
+  patience: 5
+  threshold: null
+  client_order: null
+  identical_initial_clients: null
+  weight_decay: null
+attack:
+  mode: none
+  compromised_clients: 0
+  gamma: null
+  start_epoch: null
+  selection: null
+  interval: 5
+  gamma_min: 0.1
+  gamma_max: 0.3
+  eta: 0.05
+  epsilon: 0.05
+  noise: uniform_linf
+  clip_features: true
+defence:
+  enabled: false
+  k: 50
+  delta: 0.5
+  scope: all_clients
+  timing: null
+runtime:
+  transport: flower_records
+  threads: 1
+  one_core_affinity: true
+  rss_limit_gb: 4
+seeds: null
+provenance:
+  status: reconstruction
+  choices_reviewed: false
